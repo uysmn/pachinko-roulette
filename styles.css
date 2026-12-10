@@ -106,6 +106,17 @@ body {
   }
 }
 
+/* Invisible Top-Left Touch Hotspot for Staff Admin (5-tap) */
+.secret-admin-zone {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 52px;
+  height: 52px;
+  z-index: 35;
+  opacity: 0;
+}
+
 /* Discreet Floating Corner Controls */
 .corner-controls {
   position: fixed;
@@ -1034,6 +1045,46 @@ body {
   background: rgba(56, 189, 248, 0.18);
   border-color: rgba(56, 189, 248, 0.6);
   color: var(--neon-cyan);
+}
+
+/* Staff PIN Lock & Change UI */
+.pin-change-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.pin-input-unit {
+  flex: 1;
+}
+
+.pin-status {
+  font-size: 12px;
+  font-weight: 700;
+  color: #6ee7b7;
+}
+
+.pin-card {
+  width: min(380px, 100%);
+  background: #0f172a;
+  border: 2px solid #38bdf8;
+  border-radius: 20px;
+  padding: 20px;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.88), 0 0 34px rgba(56, 189, 248, 0.28);
+  animation: pop-in 0.2s cubic-bezier(0.22, 1.4, 0.36, 1);
+}
+
+.pin-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.pin-submit-btn {
+  width: 100%;
+  padding: 12px;
+  font-size: 15px;
 }
 
 @media (max-width: 780px) {

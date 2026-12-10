@@ -134,12 +134,30 @@
    * 2. Persistent State & Safe Storage
    * ========================================================================= */
   const STORAGE_KEY = 'school_pachinko_roulette_v2';
+  const PIN_SALT = 'f777-booth-v1:';
+  const DEFAULT_PIN_HASH = 'e55021910109e300';
+
+  function hashPin(pin) {
+    const str = PIN_SALT + String(pin);
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b9;
+    for (let i = 0; i < str.length; i++) {
+      const c = str.charCodeAt(i);
+      h1 ^= c;
+      h1 = Math.imul(h1, 0x01000193);
+      h2 ^= c + i;
+      h2 = Math.imul(h2, 0x85ebca6b);
+    }
+    return (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0');
+  }
+
   const DEFAULT_STATE = {
     probs: { tier7: 10, tier4: 30, tier3: 60 },
     stock: 100,
     showStock: false,
     isMuted: false,
     dryRunTest: true,
+    pinHash: DEFAULT_PIN_HASH,
     stats: {
       totalSpins: 0,
       totalSnacks: 0,
@@ -149,6 +167,11 @@
     },
   };
 
+  function safeNonNegNum(val, fallback) {
+    const n = Number(val);
+    return Number.isFinite(n) && n >= 0 ? n : fallback;
+  }
+
   function loadState() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
@@ -156,20 +179,23 @@
       const parsed = JSON.parse(raw);
       return {
         probs: {
-          tier7: Number(parsed?.probs?.tier7 ?? 10),
-          tier4: Number(parsed?.probs?.tier4 ?? 30),
-          tier3: Number(parsed?.probs?.tier3 ?? 60),
+          tier7: safeNonNegNum(parsed?.probs?.tier7, 10),
+          tier4: safeNonNegNum(parsed?.probs?.tier4, 30),
+          tier3: safeNonNegNum(parsed?.probs?.tier3, 60),
         },
-        stock: Math.max(0, Number(parsed?.stock ?? 100)),
+        stock: Math.floor(safeNonNegNum(parsed?.stock, 100)),
         showStock: Boolean(parsed?.showStock ?? false),
         isMuted: Boolean(parsed?.isMuted ?? false),
         dryRunTest: Boolean(parsed?.dryRunTest ?? true),
+        pinHash: typeof parsed?.pinHash === 'string' && parsed.pinHash.length === 16
+          ? parsed.pinHash
+          : DEFAULT_PIN_HASH,
         stats: {
-          totalSpins: Number(parsed?.stats?.totalSpins ?? 0),
-          totalSnacks: Number(parsed?.stats?.totalSnacks ?? 0),
-          tier7Count: Number(parsed?.stats?.tier7Count ?? 0),
-          tier4Count: Number(parsed?.stats?.tier4Count ?? 0),
-          tier3Count: Number(parsed?.stats?.tier3Count ?? 0),
+          totalSpins: Math.floor(safeNonNegNum(parsed?.stats?.totalSpins, 0)),
+          totalSnacks: Math.floor(safeNonNegNum(parsed?.stats?.totalSnacks, 0)),
+          tier7Count: Math.floor(safeNonNegNum(parsed?.stats?.tier7Count, 0)),
+          tier4Count: Math.floor(safeNonNegNum(parsed?.stats?.tier4Count, 0)),
+          tier3Count: Math.floor(safeNonNegNum(parsed?.stats?.tier3Count, 0)),
         },
       };
     } catch {
@@ -445,7 +471,7 @@
     iconSoundOn: document.getElementById('icon-sound-on'),
     iconSoundOff: document.getElementById('icon-sound-off'),
     btnFullscreen: document.getElementById('btn-fullscreen'),
-    btnAdmin: document.getElementById('btn-admin'),
+    secretAdminZone: document.getElementById('secret-admin-zone'),
     btnSpin: document.getElementById('btn-spin'),
     leverArm: document.getElementById('lever-arm'),
     leverKnob: document.getElementById('lever-knob'),
@@ -478,6 +504,14 @@
     statTier3: document.getElementById('stat-tier-3'),
     btnResetStats: document.getElementById('btn-reset-stats'),
     chkDryRun: document.getElementById('chk-dry-run'),
+    inputNewPin: document.getElementById('input-new-pin'),
+    btnChangePin: document.getElementById('btn-change-pin'),
+    pinChangeStatus: document.getElementById('pin-change-status'),
+    pinModal: document.getElementById('pin-modal'),
+    pinForm: document.getElementById('pin-form'),
+    btnClosePin: document.getElementById('btn-close-pin'),
+    inputPinUnlock: document.getElementById('input-pin-unlock'),
+    pinError: document.getElementById('pin-error'),
   };
 
   const fx = new FxEngine(document.getElementById('fx-canvas'));
@@ -891,9 +925,28 @@
     return { valid, p7, p4, p3 };
   }
 
+  let pinAttempts = 0;
+  let pinLockedUntil = 0;
+
+  function openPinModal() {
+    audio.playClick();
+    el.inputPinUnlock.value = '';
+    el.pinError.classList.add('hidden');
+    el.pinModal.classList.remove('hidden');
+    setTimeout(() => el.inputPinUnlock.focus(), 30);
+  }
+
+  function closePinModal() {
+    audio.playClick();
+    el.inputPinUnlock.value = '';
+    el.pinModal.classList.add('hidden');
+  }
+
   function openAdminModal() {
     audio.playClick();
     renderAdminAndHud();
+    el.pinChangeStatus.textContent = '';
+    el.inputNewPin.value = '';
     el.adminModal.classList.remove('hidden');
   }
 
@@ -901,6 +954,53 @@
     audio.playClick();
     el.adminModal.classList.add('hidden');
   }
+
+  el.pinForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const now = Date.now();
+    if (now < pinLockedUntil) {
+      const waitSec = Math.ceil((pinLockedUntil - now) / 1000);
+      el.pinError.textContent = `잠금 상태입니다. ${waitSec}초 후 다시 시도하세요.`;
+      el.pinError.classList.remove('hidden');
+      return;
+    }
+
+    const entered = el.inputPinUnlock.value.trim();
+    if (!entered) return;
+
+    if (hashPin(entered) === state.pinHash) {
+      pinAttempts = 0;
+      el.pinModal.classList.add('hidden');
+      el.inputPinUnlock.value = '';
+      openAdminModal();
+    } else {
+      pinAttempts += 1;
+      el.inputPinUnlock.value = '';
+      if (pinAttempts >= 5) {
+        pinLockedUntil = now + 15000;
+        pinAttempts = 0;
+        el.pinError.textContent = '5회 오류로 15초간 잠금됩니다.';
+      } else {
+        el.pinError.textContent = `PIN이 일치하지 않습니다. (${pinAttempts}/5)`;
+      }
+      el.pinError.classList.remove('hidden');
+    }
+  });
+
+  el.btnChangePin.addEventListener('click', () => {
+    const nextPin = el.inputNewPin.value.trim();
+    if (nextPin.length < 4 || nextPin.length > 12) {
+      el.pinChangeStatus.textContent = '4~12자리로 입력하세요.';
+      el.pinChangeStatus.style.color = '#fca5a5';
+      return;
+    }
+    state.pinHash = hashPin(nextPin);
+    saveState();
+    el.inputNewPin.value = '';
+    el.pinChangeStatus.textContent = 'PIN 변경 완료!';
+    el.pinChangeStatus.style.color = '#6ee7b7';
+    audio.playClick();
+  });
 
   [el.inputProb7, el.inputProb4, el.inputProb3].forEach((inp) => {
     inp.addEventListener('input', validateProbInputs);
@@ -1006,7 +1106,27 @@
     if (e.target === el.resultModal) closeResultModal();
   });
 
-  el.btnAdmin.addEventListener('click', openAdminModal);
+  el.btnClosePin.addEventListener('click', closePinModal);
+  el.pinModal.addEventListener('click', (e) => {
+    if (e.target === el.pinModal) closePinModal();
+  });
+
+  // Invisible top-left 5-tap zone for touch devices without keyboard
+  let secretTapCount = 0;
+  let secretTapTimer = null;
+  el.secretAdminZone.addEventListener('click', () => {
+    secretTapCount += 1;
+    clearTimeout(secretTapTimer);
+    if (secretTapCount >= 5) {
+      secretTapCount = 0;
+      openPinModal();
+      return;
+    }
+    secretTapTimer = setTimeout(() => {
+      secretTapCount = 0;
+    }, 2500);
+  });
+
   el.btnCloseAdmin.addEventListener('click', closeAdminModal);
   el.adminModal.addEventListener('click', (e) => {
     if (e.target === el.adminModal) closeAdminModal();
@@ -1033,25 +1153,28 @@
       isJKeyHeld = true;
     }
 
-    // Staff Panel Shortcut: Ctrl + Shift + S (works even in Korean IME via e.code)
+    // Staff Panel Shortcut: Ctrl + Shift + S (opens PIN lock; works even in Korean IME via e.code)
     if (e.ctrlKey && e.shiftKey && e.code === 'KeyS') {
       e.preventDefault();
-      if (el.adminModal.classList.contains('hidden')) {
-        openAdminModal();
-      } else {
+      if (!el.adminModal.classList.contains('hidden')) {
         closeAdminModal();
+      } else if (!el.pinModal.classList.contains('hidden')) {
+        closePinModal();
+      } else {
+        openPinModal();
       }
       return;
     }
 
     if (e.key === 'Escape') {
-      if (!el.adminModal.classList.contains('hidden')) closeAdminModal();
+      if (!el.pinModal.classList.contains('hidden')) closePinModal();
+      else if (!el.adminModal.classList.contains('hidden')) closeAdminModal();
       else if (!el.resultModal.classList.contains('hidden')) closeResultModal();
       return;
     }
 
-    // Ignore Space/Enter spin triggers while typing inside admin modal
-    if (!el.adminModal.classList.contains('hidden')) return;
+    // Ignore Space/Enter spin triggers while typing inside PIN or admin modal
+    if (!el.pinModal.classList.contains('hidden') || !el.adminModal.classList.contains('hidden')) return;
 
     if (e.code === 'Space' || e.code === 'Enter') {
       e.preventDefault();
